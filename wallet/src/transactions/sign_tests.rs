@@ -12,6 +12,55 @@ use crate::transactions::build::build_unsigned_transaction;
 use crate::transactions::plan::{TransactionPlan, create_transaction_plan};
 use crate::transactions::utxo::{VerifiedUtxo, WalletKeychain};
 
+// TrueNorth Core's first keyPathSpending vector uses the public BIP39 zero-entropy
+// mnemonic and the first mainnet receiving key. It supplies an independent sighash.
+// https://github.com/truenorth-project/truenorth/blob/f0db5a04f8603b45cee09d0231b8c1d9e485ab6a/src/test/data/p2qrh_wallet_vectors.json
+#[cfg(feature = "mainnet")]
+#[test]
+fn wallet_signature_verifies_against_truenorth_core_spend_vector() {
+    let raw = concat!(
+        "020000000191a2b3c4d5e6f78091a2b3c4d5e6f708192a3b4c5d6e7f08192a3c4b4e",
+        "6d2f9a0100000000fdffffff0200ca9a3b000000001600145dedfbf9ea599dd4e3ca",
+        "6a80b333c472fd0b3f69f0006bee00000000225220cf8932408d2cca8604b72ef878",
+        "2b2c99910c4263174e96e6dbe4dff3379adb4c00000000",
+    );
+    let mut transaction: Transaction =
+        bitcoin::consensus::encode::deserialize_hex(raw).expect("valid public transaction fixture");
+    let input = VerifiedUtxo {
+        outpoint: transaction.input[0].previous_output,
+        amount: Amount::from_sat(5_000_000_000),
+        script_pubkey: ScriptBuf::from_hex(
+            "522097354e937b8ce028f2e13618f379838394688415cddb3c97ba3aa51489b48299",
+        )
+        .expect("valid fixture script"),
+        keychain: WalletKeychain::Receiving,
+        derivation_index: 0,
+        confirmations: 1,
+        coinbase: false,
+    };
+
+    sign_p2qrh_transaction(&mut transaction, &[input], &[0; 16])
+        .expect("wallet signs Core's public fixture");
+
+    let witness: Vec<_> = transaction.input[0].witness.iter().collect();
+    assert_eq!(witness.len(), 3);
+    assert_eq!(
+        hex::encode(witness[1]),
+        "0a4c0d6bddea7e0f4cfd2f0bcab13e97e3033e71155467a5f6ca930e190f8994"
+    );
+    assert_eq!(witness[2], [1]);
+    let digest: [u8; 32] =
+        hex::decode("05765cef9aa160aef07772b1ce002ac315f820065705ec2bb3ae44d4fab2109b")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let signature = schnorr::Signature::from_slice(witness[0]).unwrap();
+    let key = XOnlyPublicKey::from_slice(witness[1]).unwrap();
+    Secp256k1::verification_only()
+        .verify_schnorr(&signature, &Message::from_digest(digest), &key)
+        .expect("wallet signature verifies for the independently computed Core digest");
+}
+
 #[test]
 fn p2qrh_witness_contains_a_valid_signature_public_key_and_scheme() {
     let (entropy, mut transaction, input) = unsigned_receiving_spend();
